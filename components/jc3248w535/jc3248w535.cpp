@@ -5,6 +5,7 @@
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/version.h"
 #include "esphome/core/application.h"
 
 #include "esp_check.h"
@@ -196,8 +197,13 @@ void JC3248W535::fast_filled_round(int x, int y, int w, int h, int radius, Color
 }
 
 void JC3248W535::draw_pixel_at(int x, int y, Color color) {
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 10, 0)
   if (this->is_point_clipped(x, y))
     return;
+#else
+  if (!this->get_clipping().inside(x, y))
+    return;
+#endif
 
   switch (this->get_rotation()) {
     case display::DISPLAY_ROTATION_0_DEGREES:
