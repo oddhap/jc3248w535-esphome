@@ -1,7 +1,9 @@
 #include "jc3248w535.h"
 
+#include <algorithm>
 #include <cstring>
 
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
 
@@ -87,12 +89,114 @@ float JC3248W535::get_setup_priority() const { return setup_priority::PROCESSOR;
 
 void JC3248W535::update() {
   this->pixel_ops_since_feed_ = 0;
+  const uint32_t t0 = micros();
   this->do_update_();
+  const uint32_t t1 = micros();
   this->write_display_data_();
+  this->last_render_us_ = t1 - t0;
+  this->last_flush_us_ = micros() - t1;
+}
+
+void JC3248W535::fill(Color color) {
+  if (this->legacy_draw_) {
+    display::DisplayBuffer::fill(color);
+    return;
+  }
+  this->fast_filled_rectangle(0, 0, this->get_width(), this->get_height(), color);
+}
+
+// Fill a logical rectangle by writing whole runs of the native framebuffer.
+void JC3248W535::fill_span_rect_(int x, int y, int w, int h, uint16_t be565) {
+  int x1 = std::max(0, x);
+  int y1 = std::max(0, y);
+  int x2 = std::min(this->get_width(), x + w);
+  int y2 = std::min(this->get_height(), y + h);
+  const auto clip = this->get_clipping();
+  if (clip.is_set()) {
+    x1 = std::max(x1, (int) clip.x);
+    y1 = std::max(y1, (int) clip.y);
+    x2 = std::min(x2, (int) clip.x2());
+    y2 = std::min(y2, (int) clip.y2());
+  }
+  if (x1 >= x2 || y1 >= y2 || this->buffer_ == nullptr)
+    return;
+
+  int nx = x1, ny = y1, nw = x2 - x1, nh = y2 - y1;
+  switch (this->get_rotation()) {
+    case display::DISPLAY_ROTATION_0_DEGREES:
+      break;
+    case display::DISPLAY_ROTATION_90_DEGREES:
+      nx = WIDTH - y2;
+      ny = x1;
+      nw = y2 - y1;
+      nh = x2 - x1;
+      break;
+    case display::DISPLAY_ROTATION_180_DEGREES:
+      nx = WIDTH - x2;
+      ny = HEIGHT - y2;
+      break;
+    case display::DISPLAY_ROTATION_270_DEGREES:
+      nx = y1;
+      ny = HEIGHT - x2;
+      nw = y2 - y1;
+      nh = x2 - x1;
+      break;
+  }
+  auto *row = reinterpret_cast<uint16_t *>(this->buffer_) + ny * WIDTH + nx;
+  for (int r = 0; r < nh; r++, row += WIDTH)
+    std::fill_n(row, nw, be565);
+}
+
+void JC3248W535::fast_filled_rectangle(int x, int y, int w, int h, Color color) {
+  if (this->legacy_draw_) {
+    this->filled_rectangle(x, y, w, h, color);
+    return;
+  }
+  this->fill_span_rect_(x, y, w, h, __builtin_bswap16(display::ColorUtil::color_to_565(color)));
+  App.feed_wdt();
+}
+
+void JC3248W535::fast_filled_round(int x, int y, int w, int h, int radius, Color color) {
+  if (w <= 0 || h <= 0)
+    return;
+  const int r = std::max(0, std::min(radius, (std::min(w, h) - 1) / 2));
+  if (this->legacy_draw_) {
+    this->filled_rectangle(x + r, y, w - 2 * r, h, color);
+    this->filled_rectangle(x, y + r, w, h - 2 * r, color);
+    this->filled_circle(x + r, y + r, r, color);
+    this->filled_circle(x + w - r - 1, y + r, r, color);
+    this->filled_circle(x + r, y + h - r - 1, r, color);
+    this->filled_circle(x + w - r - 1, y + h - r - 1, r, color);
+    return;
+  }
+  const uint16_t be565 = __builtin_bswap16(display::ColorUtil::color_to_565(color));
+  const bool swapped = this->get_rotation() == display::DISPLAY_ROTATION_90_DEGREES ||
+                       this->get_rotation() == display::DISPLAY_ROTATION_270_DEGREES;
+  // Corner lines run along the direction that is contiguous in memory.
+  int half = 0;
+  for (int i = 0; i < r; i++) {
+    const int d = r - i;
+    while (half < r && (half + 1) * (half + 1) + d * d <= r * r + r)
+      half++;
+    const int inset = r - half;
+    if (swapped) {
+      this->fill_span_rect_(x + i, y + inset, 1, h - 2 * inset, be565);
+      this->fill_span_rect_(x + w - 1 - i, y + inset, 1, h - 2 * inset, be565);
+    } else {
+      this->fill_span_rect_(x + inset, y + i, w - 2 * inset, 1, be565);
+      this->fill_span_rect_(x + inset, y + h - 1 - i, w - 2 * inset, 1, be565);
+    }
+  }
+  if (swapped) {
+    this->fill_span_rect_(x + r, y, w - 2 * r, h, be565);
+  } else {
+    this->fill_span_rect_(x, y + r, w, h - 2 * r, be565);
+  }
+  App.feed_wdt();
 }
 
 void JC3248W535::draw_pixel_at(int x, int y, Color color) {
-  if (!this->get_clipping().inside(x, y))
+  if (this->is_point_clipped(x, y))
     return;
 
   switch (this->get_rotation()) {

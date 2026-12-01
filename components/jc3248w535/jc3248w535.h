@@ -18,6 +18,17 @@ class JC3248W535 : public display::DisplayBuffer {
   float get_setup_priority() const override;
   void update() override;
   void draw_pixel_at(int x, int y, Color color) override;
+  void fill(Color color) override;
+  void fast_filled_rectangle(int x, int y, int w, int h, Color color);
+  void fast_filled_round(int x, int y, int w, int h, int radius, Color color);
+  void fast_filled_circle(int cx, int cy, int radius, Color color) {
+    this->fast_filled_round(cx - radius, cy - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
+  }
+  uint32_t get_last_render_us() const { return this->last_render_us_; }
+  uint32_t get_last_flush_us() const { return this->last_flush_us_; }
+  // Only for measuring: draw with the old pixel-by-pixel path.
+  void set_legacy_draw(bool legacy) { this->legacy_draw_ = legacy; }
+  bool is_legacy_draw() const { return this->legacy_draw_; }
   void update_test_marker(int x, int y, bool active);
   void set_backlight_brightness(float brightness);
   float get_backlight_brightness() const { return this->backlight_brightness_; }
@@ -29,6 +40,7 @@ class JC3248W535 : public display::DisplayBuffer {
   int get_width_internal() override { return 320; }
   int get_height_internal() override { return 480; }
 
+  void fill_span_rect_(int x, int y, int w, int h, uint16_t be565);
   void init_backlight_();
   void init_lcd_();
   void write_display_data_();
@@ -50,6 +62,9 @@ class JC3248W535 : public display::DisplayBuffer {
   int test_marker_x_{0};
   int test_marker_y_{0};
   uint32_t pixel_ops_since_feed_{0};
+  uint32_t last_render_us_{0};
+  uint32_t last_flush_us_{0};
+  bool legacy_draw_{false};
   float backlight_brightness_{1.0f};
 };
 
