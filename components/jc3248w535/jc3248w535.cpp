@@ -23,6 +23,7 @@ static const char *const TAG = "jc3248w535";
 static const int WIDTH = 320;
 static const int HEIGHT = 480;
 static const int TEST_MARKER_RADIUS = 16;
+static const uint32_t TRANSFER_TIMEOUT_MS = 500;
 static const spi_host_device_t SPI_HOST = SPI2_HOST;
 
 static const gpio_num_t PIN_CS = GPIO_NUM_45;
@@ -73,6 +74,11 @@ void JC3248W535::setup() {
   this->init_backlight_();
   this->init_lcd_();
   this->init_internal_(this->get_buffer_length_());
+  if (this->buffer_ == nullptr) {
+    ESP_LOGE(TAG, "Could not allocate display buffer, is PSRAM enabled?");
+    this->mark_failed();
+    return;
+  }
   memset(this->buffer_, 0x00, this->get_buffer_length_());
   this->write_display_data_();
 }
@@ -89,6 +95,8 @@ void JC3248W535::dump_config() {
 float JC3248W535::get_setup_priority() const { return setup_priority::PROCESSOR; }
 
 void JC3248W535::update() {
+  if (this->is_failed())
+    return;
   this->pixel_ops_since_feed_ = 0;
   const uint32_t t0 = micros();
   this->do_update_();
@@ -231,6 +239,8 @@ void JC3248W535::draw_pixel_at(int x, int y, Color color) {
 }
 
 void JC3248W535::update_test_marker(int x, int y, bool active) {
+  if (this->is_failed())
+    return;
   const int old_x1 = this->test_marker_x_ - TEST_MARKER_RADIUS;
   const int old_y1 = this->test_marker_y_ - TEST_MARKER_RADIUS;
   const int new_x1 = x - TEST_MARKER_RADIUS;
@@ -279,7 +289,7 @@ void JC3248W535::update_test_marker(int x, int y, bool active) {
 }
 
 void JC3248W535::draw_absolute_pixel_internal(int x, int y, Color color) {
-  if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT)
+  if (this->buffer_ == nullptr || x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT)
     return;
 
   auto color565 = display::ColorUtil::color_to_565(color);
@@ -388,30 +398,21 @@ void JC3248W535::queue_bitmap_and_wait_(int x, int y, int w, int h, const void *
     }
   }
 
-  ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(this->panel_, x, y, x + w, y + h, data));
-
-  if (this->color_trans_done_sem_ != nullptr)
-    xSemaphoreTake(this->color_trans_done_sem_, portMAX_DELAY);
-}
-
-void JC3248W535::ensure_transfer_buffer_(size_t required_bytes) {
-  if (required_bytes <= this->transfer_buffer_bytes_ && this->transfer_buffer_ != nullptr)
-    return;
-
-  if (this->transfer_buffer_ != nullptr) {
-    heap_caps_free(this->transfer_buffer_);
-    this->transfer_buffer_ = nullptr;
-    this->transfer_buffer_bytes_ = 0;
-  }
-
-  this->transfer_buffer_ =
-      static_cast<uint8_t *>(heap_caps_malloc(required_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-  if (this->transfer_buffer_ == nullptr) {
-    ESP_LOGE(TAG, "Failed to allocate %u bytes for display transfer buffer", static_cast<unsigned>(required_bytes));
+  const esp_err_t err = esp_lcd_panel_draw_bitmap(this->panel_, x, y, x + w, y + h, data);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Display transfer failed: %s", esp_err_to_name(err));
+    this->status_set_warning();
     return;
   }
 
-  this->transfer_buffer_bytes_ = required_bytes;
+  // A full frame takes about 20 ms. Never block the main loop forever if the done signal is lost.
+  if (this->color_trans_done_sem_ != nullptr &&
+      xSemaphoreTake(this->color_trans_done_sem_, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGW(TAG, "Display transfer timed out");
+    this->status_set_warning();
+    return;
+  }
+  this->status_clear_warning();
 }
 
 bool JC3248W535::color_trans_done_callback_(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata,
@@ -423,67 +424,6 @@ bool JC3248W535::color_trans_done_callback_(esp_lcd_panel_io_handle_t panel_io, 
   BaseType_t high_task_wakeup = pdFALSE;
   xSemaphoreGiveFromISR(self->color_trans_done_sem_, &high_task_wakeup);
   return high_task_wakeup == pdTRUE;
-}
-
-void JC3248W535::flush_logical_rect_(int x, int y, int w, int h) {
-  const int logical_width = this->get_width();
-  const int logical_height = this->get_height();
-
-  if (w <= 0 || h <= 0)
-    return;
-
-  int x1 = std::max(0, x);
-  int y1 = std::max(0, y);
-  int x2 = std::min(logical_width, x + w);
-  int y2 = std::min(logical_height, y + h);
-
-  if (x1 >= x2 || y1 >= y2)
-    return;
-
-  int native_x = 0;
-  int native_y = 0;
-  int native_w = 0;
-  int native_h = 0;
-
-  switch (this->get_rotation()) {
-    case display::DISPLAY_ROTATION_0_DEGREES:
-      native_x = x1;
-      native_y = y1;
-      native_w = x2 - x1;
-      native_h = y2 - y1;
-      break;
-    case display::DISPLAY_ROTATION_90_DEGREES:
-      native_x = WIDTH - y2;
-      native_y = x1;
-      native_w = y2 - y1;
-      native_h = x2 - x1;
-      break;
-    case display::DISPLAY_ROTATION_180_DEGREES:
-      native_x = WIDTH - x2;
-      native_y = HEIGHT - y2;
-      native_w = x2 - x1;
-      native_h = y2 - y1;
-      break;
-    case display::DISPLAY_ROTATION_270_DEGREES:
-      native_x = y1;
-      native_y = HEIGHT - x2;
-      native_w = y2 - y1;
-      native_h = x2 - x1;
-      break;
-  }
-
-  const size_t row_bytes = static_cast<size_t>(native_w) * 2;
-  const size_t required_bytes = row_bytes * static_cast<size_t>(native_h);
-  this->ensure_transfer_buffer_(required_bytes);
-  if (this->transfer_buffer_ == nullptr)
-    return;
-
-  for (int row = 0; row < native_h; row++) {
-    const uint8_t *src = this->buffer_ + (((native_y + row) * WIDTH) + native_x) * 2;
-    memcpy(this->transfer_buffer_ + (row * row_bytes), src, row_bytes);
-  }
-
-  this->queue_bitmap_and_wait_(native_x, native_y, native_w, native_h, this->transfer_buffer_);
 }
 
 void JC3248W535::paint_test_background_rect_(int x, int y, int w, int h) {

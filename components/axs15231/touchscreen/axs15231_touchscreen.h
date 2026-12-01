@@ -21,6 +21,7 @@ class AXS15231Touchscreen : public touchscreen::Touchscreen, public i2c::I2CDevi
 
   InternalGPIOPin *interrupt_pin_{nullptr};
   GPIOPin *reset_pin_{nullptr};
+  uint8_t read_errors_{0};
 };
 
 }  // namespace axs15231

@@ -10,12 +10,9 @@ static const char *const TAG = "ax15231.touchscreen";
 
 constexpr static const uint8_t AXS_READ_TOUCHPAD[11] = {0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00, 0x00, 0x08};
 
-#define ERROR_CHECK(err)            \
-  if ((err) != i2c::ERROR_OK) {     \
-    this->status_set_warning();     \
-    ESP_LOGW(TAG, "Touch I2C error"); \
-    return;                         \
-  }
+// A single failed read must not look like the finger was lifted.
+static const uint8_t MAX_READ_RETRIES = 5;
+static const uint32_t READ_RETRY_MS = 15;
 
 template<typename T>
 auto read_touchpad_(T *device, uint8_t *data, size_t len, int)
@@ -44,11 +41,12 @@ void AXS15231Touchscreen::setup() {
     this->interrupt_pin_->setup();
     this->attach_interrupt_(this->interrupt_pin_, gpio::INTERRUPT_FALLING_EDGE);
   }
+  // Calibration values apply after the axes are swapped, so the defaults must be swapped too.
   if (this->x_raw_max_ == 0) {
-    this->x_raw_max_ = this->display_->get_native_width();
+    this->x_raw_max_ = this->swap_x_y_ ? this->display_->get_native_height() : this->display_->get_native_width();
   }
   if (this->y_raw_max_ == 0) {
-    this->y_raw_max_ = this->display_->get_native_height();
+    this->y_raw_max_ = this->swap_x_y_ ? this->display_->get_native_width() : this->display_->get_native_height();
   }
   ESP_LOGCONFIG(TAG, "AXS15231 Touchscreen setup complete");
 }
@@ -57,7 +55,21 @@ void AXS15231Touchscreen::update_touches() {
   uint8_t data[8]{};
 
   const auto err = read_touchpad_(this, data, sizeof(data), 0);
-  ERROR_CHECK(err);
+  if (err != i2c::ERROR_OK) {
+    this->status_set_warning();
+    if (this->read_errors_ < MAX_READ_RETRIES) {
+      this->read_errors_++;
+      ESP_LOGW(TAG, "Touch I2C error, retrying");
+      this->skip_update_ = true;
+      this->set_timeout("retry", READ_RETRY_MS, [this]() { this->store_.touched = true; });
+    } else {
+      // Give up and let the base class release the touch, so it can never get stuck.
+      ESP_LOGW(TAG, "Touch I2C error");
+      this->read_errors_ = 0;
+    }
+    return;
+  }
+  this->read_errors_ = 0;
   this->status_clear_warning();
 
   if (data[0] != 0 || data[1] == 0)

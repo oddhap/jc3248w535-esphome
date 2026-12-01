@@ -27,7 +27,7 @@ external_components:
 
 A sanitized Home Assistant dashboard example is included in this repository:
 
-- [examples/ha-dashboard.example.yaml](/Users/oddi/Documents/JC3248W535/examples/ha-dashboard.example.yaml)
+- [examples/ha-dashboard.example.yaml](examples/ha-dashboard.example.yaml)
 
 This file is safe to publish:
 
