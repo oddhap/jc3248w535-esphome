@@ -353,7 +353,7 @@ void JC3248W535::init_lcd_() {
   ESP_ERROR_CHECK(spi_bus_initialize(SPI_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
   io_config.cs_gpio_num = PIN_CS;
-  io_config.dc_gpio_num = -1;
+  io_config.dc_gpio_num = GPIO_NUM_NC;
   io_config.spi_mode = 3;
   io_config.pclk_hz = 50 * 1000 * 1000;
   io_config.trans_queue_depth = 1;
